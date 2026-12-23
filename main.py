@@ -2,20 +2,15 @@ import os
 import sys
 import time
 import math
-import json
-import base64
-import smtplib
+from delivery import Delivery
 import logging
-from datetime import datetime
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 import yfinance as yf
 import requests
 from jinja2 import Environment, FileSystemLoader
 
 from config import (
-    SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, RECIPIENTS, EMAIL_SUBJECT_PREFIX,
+    EMAIL_SUBJECT_PREFIX,
     MARKET_INDICATORS, FOREX, INDEXES, APAC_INDEXES, APAC_NOTE,
     EUROPE, EUROPE_NOTE, CHINA_INDICES, CHINA_INDICES_NOTE,
     COMMODITIES, MAGNIFICENT_SEVEN, BLUE_CHIPS,
@@ -23,7 +18,7 @@ from config import (
     SEMICONDUCTORS, ROBOTICS, ROBOTICS_NOTE,
     NEW_ENERGY, NEW_ENERGY_NOTE,
     CRYPTO_IDS, CRYPTO_NAMES, CRYPTO_UNITS, CRYPTO_VS_CURRENCY, COINGECKO_API,
-    TICKER_FALLBACKS, FEAR_GREED_URL, VOL_THRESHOLD,
+    FEAR_GREED_URL, VOL_THRESHOLD,
     COLOR_UP, COLOR_DOWN, COLOR_UNCHANGED, COLOR_BG_HEADER, COLOR_BG_SECTION,
     COLOR_TEXT, COLOR_TEXT_LIGHT,
 )
@@ -89,11 +84,10 @@ def calc_hist_return(hist, window):
     if hist is None or len(hist) < 2:
         return None
     try:
-        closes = hist["Close"]
-        if len(closes) >= window + 1:
-            start, end = float(closes.iloc[-(window + 1)]), float(closes.iloc[-1])
-        else:
-            start, end = float(closes.iloc[0]), float(closes.iloc[-1])
+        closes = hist["Close"].dropna()
+        if len(closes) <= window:
+            return None
+        start, end = float(closes.iloc[-(window + 1)]), float(closes.iloc[-1])
         if not _isnan(start) and not _isnan(end) and start != 0:
             return round((end - start) / start * 100, 2)
     except Exception:
@@ -106,7 +100,7 @@ def calc_volume_ratio(hist):
         return None, "-"
     try:
         last_vol = hist["Volume"].iloc[-1]
-        avg_vol = hist["Volume"].iloc[:-1].mean()
+        avg_vol = hist["Volume"].iloc[-21:-1].mean()
         if avg_vol and avg_vol > 0:
             ratio = round(last_vol / avg_vol, 2)
             if ratio > 1.5:
@@ -122,6 +116,8 @@ def calc_volume_ratio(hist):
 def generate_commentary(change_pct, vol_label, change_5d, change_20d):
     if change_pct is None:
         return "-"
+    if change_pct == 0:
+        return "持平"
     if change_pct > 2:
         trend = "大涨"
     elif change_pct > 0.5:
@@ -153,9 +149,10 @@ def generate_commentary(change_pct, vol_label, change_5d, change_20d):
 def sector_summary(items):
     up = sum(1 for i in items if i.get("change_pct") is not None and i["change_pct"] > 0)
     down = sum(1 for i in items if i.get("change_pct") is not None and i["change_pct"] < 0)
-    na = len(items) - up - down
-    if na == len(items):
+    if not any(i.get("change_pct") is not None for i in items):
         return "数据暂不可用"
+    if up == down == 0:
+        return "有效报价均持平"
     if up > down:
         return f"{up}涨{down}跌，整体偏强"
     elif down > up:
@@ -165,7 +162,7 @@ def sector_summary(items):
 
 
 # ============================================================
-# 贪婪指数
+# 加密市场恐惧与贪婪指数
 # ============================================================
 
 def fetch_fear_greed():
@@ -184,7 +181,7 @@ def fetch_fear_greed():
         if score is not None:
             return float(score), label
     except Exception as e:
-        logger.warning("贪婪指数获取失败: %s", e)
+        logger.warning("加密市场恐惧与贪婪指数获取失败: %s", e)
     return None, ""
 
 
@@ -204,7 +201,7 @@ def fetch_yfinance_batch(symbols):
         for attempt in range(3):
             try:
                 ticker_str = " ".join(batch)
-                data = yf.download(ticker_str, period="1mo", group_by="ticker",
+                data = yf.download(ticker_str, period="3mo", group_by="ticker",
                                    progress=False, auto_adjust=True)
                 if data is not None and not data.empty:
                     tickers_in_data = []
@@ -217,7 +214,7 @@ def fetch_yfinance_batch(symbols):
                         try:
                             sym_df = data[sym]
                             if sym_df is not None and not sym_df.empty:
-                                all_hist_map[sym] = sym_df
+                                all_hist_map[sym] = sym_df.dropna(subset=["Close"])
                         except Exception:
                             pass
                     logger.info("批次 %d-%d 成功，拿到 %d 个标的", s, e, len(tickers_in_data))
@@ -268,51 +265,6 @@ def fetch_yfinance_batch(symbols):
             logger.info("进度 %d/%d，有历史数据: %d", i + 1, len(symbols), has_hist)
 
     return result
-
-
-def apply_fallbacks(raw_data):
-    for sym, fallback_list in TICKER_FALLBACKS.items():
-        data = raw_data.get(sym, {})
-        price_ok = _clean(data.get("price")) is not None
-        hist_ok  = data.get("change_5d") is not None
-        prev_ok  = _clean(data.get("prev_close")) is not None
-        if price_ok and prev_ok and hist_ok:
-            continue
-
-        reason = []
-        if not price_ok: reason.append("price")
-        if not prev_ok: reason.append("prev_close")
-        if not hist_ok: reason.append("history")
-        logger.info("%s 缺失 %s，尝试备选链", sym, ",".join(reason))
-
-        for fb_sym in fallback_list:
-            try:
-                time.sleep(0.3)
-                ticker = yf.Ticker(fb_sym)
-                fb_info = ticker.info
-                fb_hist = ticker.history(period="1mo")
-                p  = _clean(fb_info.get("regularMarketPrice") or fb_info.get("currentPrice"))
-                pc = _clean(fb_info.get("regularMarketPreviousClose") or fb_info.get("previousClose"))
-                if pc is None and fb_hist is not None and len(fb_hist) >= 2:
-                    pc = _clean(fb_hist["Close"].iloc[-2])
-                if p is None and fb_hist is not None and len(fb_hist) >= 1:
-                    p = _clean(fb_hist["Close"].iloc[-1])
-                if p is not None and p != 0:
-                    raw_data[sym] = {
-                        "price": p, "prev_close": pc,
-                        "high_52w": _clean(fb_info.get("fiftyTwoWeekHigh")),
-                        "low_52w": _clean(fb_info.get("fiftyTwoWeekLow")),
-                        "change_5d": calc_hist_return(fb_hist, 5) if fb_hist is not None else None,
-                        "change_20d": calc_hist_return(fb_hist, 20) if fb_hist is not None else None,
-                        "vol_ratio": None, "vol_label": "-",
-                    }
-                    logger.info("%s -> %s 成功", sym, fb_sym)
-                    break
-            except Exception as e:
-                logger.warning("备选 %s 失败: %s", fb_sym, e)
-        else:
-            logger.warning("%s 所有备选均失败", sym)
-    return raw_data
 
 
 def fetch_crypto_data():
@@ -377,6 +329,7 @@ def build_item(display_name, raw_data, unit=""):
         "change_20d": change_20d,
         "change_20d_fmt": fmt_change(change_20d),
         "vol_label": vol_label,
+        "vol_ratio": raw_data.get("vol_ratio"),
         "commentary": commentary,
         "pos_52w": pos_52w,
     }
@@ -404,8 +357,7 @@ def process_crypto_category(crypto_list, raw_data):
 # 邮件
 # ============================================================
 
-def render_html(all_data):
-    today_str = datetime.now().strftime("%Y年%m月%d日")
+def render_html(all_data, today_str):
     template_dir = os.path.dirname(os.path.abspath(__file__))
     env = Environment(loader=FileSystemLoader(template_dir))
     template = env.get_template("template.html")
@@ -423,93 +375,9 @@ def render_html(all_data):
     )
 
 
-def send_email(html_content):
-    today_str = datetime.now().strftime("%Y年%m月%d日")
-    if not SMTP_USER or not SMTP_PASS:
-        logger.error("SMTP 未配置")
-        return False
-    if not RECIPIENTS:
-        logger.error("收件人为空")
-        return False
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{EMAIL_SUBJECT_PREFIX} - {today_str}"
-    msg["From"] = SMTP_USER
-    msg["To"] = ", ".join(RECIPIENTS)
-    msg.attach(MIMEText(html_content, "html", "utf-8"))
-
-    try:
-        server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
-        server.starttls()
-        server.login(SMTP_USER, SMTP_PASS)
-        server.sendmail(SMTP_USER, RECIPIENTS, msg.as_string())
-        server.quit()
-        logger.info("邮件发送成功，收件人: %s", RECIPIENTS)
-        return True
-    except Exception as e:
-        logger.error("邮件发送失败: %s", e)
-        return False
-
-
-# ============================================================
-# 发送状态
-# ============================================================
-
-_STATE_API = "https://api.github.com/repos/06jiuri/MarketRadar/contents/state.json"
-_BEIJING_TZ = None  # lazy init
-
-
-def _today_str():
-    from datetime import timezone as tz, timedelta
-    return datetime.now(tz(timedelta(hours=8))).strftime("%Y%m%d")
-
-
-def _state_headers():
-    t = os.environ.get("GH_PAT", "")
-    return {'Authorization': f'Bearer {t}', 'Accept': 'application/vnd.github+json'}
-
-
-def already_sent(report_type):
-    try:
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        if r.status_code == 200:
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-            return state.get(report_type) == _today_str()
-    except Exception:
-        pass
-    return False
-
-
-def mark_sent(report_type):
-    try:
-        today = _today_str()
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        sha, state = None, {}
-        if r.status_code == 200:
-            sha = r.json()['sha']
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-        state[report_type] = today
-        payload = {
-            'message': f'state: {report_type} {today}',
-            'content': base64.b64encode(json.dumps(state).encode()).decode(),
-        }
-        if sha:
-            payload['sha'] = sha
-        requests.put(_STATE_API, headers=h, json=payload)
-    except Exception:
-        pass
-
-
-# ============================================================
-# 主流程
-# ============================================================
-
 def main():
-    is_manual = os.environ.get("IS_MANUAL", "false") == "true"
-
-    if already_sent("morning"):
+    delivery = Delivery("morning")
+    if delivery.already_sent():
         logger.info("晨报今日已发过，跳过")
         sys.exit(0)
     # 1. 收集所有 yfinance symbols
@@ -523,19 +391,24 @@ def main():
         for item in cat:
             all_symbols.append(item["symbol"])
 
+    all_symbols = list(dict.fromkeys(all_symbols))
     logger.info("拉取 %d 个标的数据...", len(all_symbols))
     raw_equity = fetch_yfinance_batch(all_symbols)
-    raw_equity = apply_fallbacks(raw_equity)
+    missing = [sym for sym in all_symbols if raw_equity.get(sym, {}).get("price") is None]
+    if missing:
+        logger.warning("行情缺失，保留空值: %s", ", ".join(missing))
+    if len(missing) == len(all_symbols):
+        raise RuntimeError("未获取到有效行情，停止发送")
 
     # 加密货币
     logger.info("拉取加密货币数据...")
     raw_crypto = fetch_crypto_data()
 
-    # 贪婪指数
+    # 加密市场恐惧与贪婪指数
     fg_score, fg_rating = fetch_fear_greed()
     if fg_score is not None:
         fg_item = {
-            "name": f"贪婪指数({fg_rating})",
+            "name": f"加密市场恐惧与贪婪指数({fg_rating})",
             "unit": "",
             "price": fg_score,
             "price_fmt": f"{fg_score:.0f} {fg_rating}",
@@ -545,7 +418,7 @@ def main():
             "vol_label": "-", "commentary": "-", "pos_52w": None,
         }
     else:
-        fg_item = {"name": "贪婪指数", "unit": "", "price": None, "price_fmt": "-",
+        fg_item = {"name": "加密市场恐惧与贪婪指数", "unit": "", "price": None, "price_fmt": "-",
                     "change_pct": None, "change_fmt": "-",
                     "change_5d": None, "change_5d_fmt": "-",
                     "change_20d": None, "change_20d_fmt": "-",
@@ -597,12 +470,8 @@ def main():
         logger.info("放量预警: %d 只标的", len(alerts))
 
     # 4. 渲染 & 发送
-    html = render_html(all_data)
-    logger.info("HTML 渲染完成")
-    if not send_email(html):
-        sys.exit(1)
-
-    mark_sent("morning") if not is_manual else None
+    html = render_html(all_data, delivery.date_label)
+    delivery.send(f"{EMAIL_SUBJECT_PREFIX} - {delivery.date_label}", html)
 
 
 if __name__ == "__main__":

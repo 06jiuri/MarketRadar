@@ -21,7 +21,7 @@ MARKET_INDICATORS = [
     {"name": "VXN 纳指波动率",      "symbol": "^VXN",       "unit": ""},
     {"name": "美元指数 DXY",        "symbol": "DX-Y.NYB",   "unit": ""},
     {"name": "10年美债收益率",      "symbol": "^TNX",       "unit": "%"},
-    {"name": "2年美债/联邦利率",    "symbol": "^IRX",       "unit": "%"},
+    {"name": "13周美国国库券收益率",    "symbol": "^IRX",       "unit": "%"},
     {"name": "波罗的海干散货 ETF",  "symbol": "BDRY",       "unit": "$"},
     {"name": "中国10年国债收益率",  "symbol": "CN10YT=RR",  "unit": "%"},
     {"name": "日本10年国债收益率",  "symbol": "^JNGB10Y",   "unit": "%"},
@@ -33,7 +33,7 @@ MARKET_INDICATORS = [
 FOREX = [
     {"name": "在岸人民币 USDCNY",   "symbol": "CNY=X",      "unit": ""},
     {"name": "离岸人民币 USDCNH",   "symbol": "CNH=X",      "unit": ""},
-    {"name": "日元/美元 USDJPY",    "symbol": "JPY=X",      "unit": ""},
+    {"name": "美元/日元 USDJPY",    "symbol": "JPY=X",      "unit": ""},
     {"name": "欧元/美元 EURUSD",    "symbol": "EURUSD=X",   "unit": ""},
 ]
 
@@ -55,7 +55,7 @@ APAC_INDEXES = [
     {"name": "韩国KOSPI", "symbol": "^KS11", "unit": ""},
     {"name": "台湾加权",  "symbol": "^TWII", "unit": ""},
 ]
-APAC_NOTE = "基于昨日收盘数据"
+APAC_NOTE = "数据源最新可用报价，可能延迟"
 
 # ============================================================
 # 5. 欧洲
@@ -65,7 +65,7 @@ EUROPE = [
     {"name": "英国富时100",  "symbol": "^FTSE",     "unit": ""},
     {"name": "德国DAX",      "symbol": "^GDAXI",    "unit": ""},
 ]
-EUROPE_NOTE = "基于昨日收盘数据"
+EUROPE_NOTE = "数据源最新可用报价，可能延迟"
 
 # ============================================================
 # 6. 中国指数
@@ -75,7 +75,7 @@ CHINA_INDICES = [
     {"name": "恒生科技指数", "symbol": "^HSTECH",   "unit": ""},
     {"name": "科创50",      "symbol": "000688.SS", "unit": ""},
 ]
-CHINA_INDICES_NOTE = "基于昨日收盘数据"
+CHINA_INDICES_NOTE = "数据源最新可用报价，可能延迟"
 
 # ============================================================
 # 7. 商品期货
@@ -86,7 +86,7 @@ COMMODITIES = [
     {"name": "原油",         "symbol": "CL=F",  "unit": "$"},
     {"name": "铜",           "symbol": "HG=F",  "unit": "$"},
     {"name": "铝",           "symbol": "ALI=F", "unit": "$"},
-    {"name": "CRB 商品 ETF",  "symbol": "DBC",  "unit": "$"},
+    {"name": "DBC 商品 ETF",  "symbol": "DBC",  "unit": "$"},
     {"name": "大豆",         "symbol": "ZS=F",  "unit": "$"},
     {"name": "棉花",         "symbol": "CT=F",  "unit": "$"},
     {"name": "玉米",         "symbol": "ZC=F",  "unit": "$"},
@@ -130,7 +130,7 @@ CHINA_STOCKS = [
     {"name": "宁德时代",   "symbol": "300750.SZ", "unit": "¥"},
     {"name": "比亚迪",     "symbol": "002594.SZ", "unit": "¥"},
 ]
-CHINA_STOCKS_NOTE = "基于昨日收盘数据"
+CHINA_STOCKS_NOTE = "数据源最新可用报价，可能延迟"
 
 # ============================================================
 # 11. 半导体
@@ -152,7 +152,7 @@ ROBOTICS = [
     {"name": "全球机器人 ETF",  "symbol": "ROBO",       "unit": "$"},
     {"name": "深证机器人指数",  "symbol": "399350.SZ",  "unit": ""},
 ]
-ROBOTICS_NOTE = "机器人指数为昨日收盘数据"
+ROBOTICS_NOTE = "机器人指数报价可能延迟"
 
 # ============================================================
 # 13. 新能源与锂矿
@@ -163,7 +163,7 @@ NEW_ENERGY = [
     {"name": "隆基绿能",         "symbol": "601012.SS", "unit": "¥"},
     {"name": "通威股份(多晶硅)", "symbol": "600438.SS", "unit": "¥"},
 ]
-NEW_ENERGY_NOTE = "A 股标的数据为昨日收盘"
+NEW_ENERGY_NOTE = "A 股报价可能延迟"
 
 # ============================================================
 # 14. 加密货币
@@ -205,19 +205,6 @@ EARNINGS_STOCKS = [
 # 放量预警阈值
 # ============================================================
 VOL_THRESHOLD = 3.0
-
-# ============================================================
-# ticker 备选
-# ============================================================
-TICKER_FALLBACKS = {
-    "ALI=F":       ["JJU=F"],
-    "CN10YT=RR":   ["CN10Y.BOND", "CN10YT", "511010.SS"],
-    "^JNGB10Y":    ["JP10YT=RR", "JP10YT", "JP10Y", "2821.T", "1349.T"],
-    "^HSTECH":     ["3032.HK"],
-    "000001.SS":   ["510050.SS"],
-    "^N225":       ["EWJ"],
-    "DBC":         ["GSG", "PDBC"],
-}
 
 # ============================================================
 # 贪婪指数

@@ -1,16 +1,13 @@
 import os
+import re
 import sys
 import time
-import json
-import base64
-import smtplib
+from delivery import BEIJING_TZ, Delivery
 import logging
-from datetime import datetime, timezone, timedelta
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+from datetime import datetime, timedelta
 
 import yfinance as yf
-import requests
+from html import escape
 from deep_translator import GoogleTranslator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -19,15 +16,6 @@ logger = logging.getLogger(__name__)
 # ============================================================
 # 配置
 # ============================================================
-SMTP_HOST = "smtp.qq.com"
-SMTP_PORT = 587
-SMTP_USER = os.environ.get("SMTP_USER", "")
-SMTP_PASS = os.environ.get("SMTP_PASS", "")
-_RECIPIENTS_RAW = os.environ.get("RECIPIENTS", "")
-RECIPIENTS = [r.strip() for r in _RECIPIENTS_RAW.split(",") if r.strip()]
-
-BEIJING_TZ = timezone(timedelta(hours=8))
-
 NEWS_SOURCES = ["^GSPC", "^DJI", "^IXIC", "NVDA", "TSLA", "^HSI", "000001.SS",
                 "^N225", "^KS11", "BABA", "TSM", "000660.KS", "BIDU", "GC=F"]
 
@@ -53,7 +41,7 @@ def annotate(title, publisher):
         (["china", "beijing", "xi", "pboc", "中国", "北京", "央行", "上证"], "中国动态"),
         (["trade", "tariff", "sanction", "贸易", "关税", "制裁"], "地缘贸易"),
     ]:
-        if any(k in t for k in kw):
+        if any(re.search(r"\b" + re.escape(k) + r"\b", t) if k.isascii() else k in t for k in kw):
             return label
     return "市场动态"
 
@@ -80,90 +68,57 @@ def translate_summary(text, label):
 def fetch_news(source_symbols, cutoff_start, cutoff_end):
     all_news = []
     seen_urls = set()
-    source_stats = {}
-
     for sym in source_symbols:
-        stats = {"raw": 0, "first_ts": ""}
-        source_news = []
         try:
             ticker = yf.Ticker(sym)
-            news_list = ticker.news
-            stats["raw"] = len(news_list or [])
-            if not news_list:
-                source_stats[sym] = stats
-                continue
-            for item in news_list:
-                content = item.get("content", {})
+            news_list = ticker.get_news(count=50)
+            for item in news_list or []:
+                content = item.get("content") or {}
                 url = (content.get("canonicalUrl", {}) or {}).get("url", "")
                 if not url:
-                    url = content.get("clickThroughUrl", {}).get("url", "")
-                if not url or url in seen_urls:
+                    url = (content.get("clickThroughUrl") or {}).get("url", "")
+                title = content.get("title")
+                if not title or not url or not url.startswith(("https://", "http://")) or url in seen_urls:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(content["pubDate"].replace("Z", "+00:00"))
+                except (KeyError, AttributeError, ValueError):
+                    continue
+                if dt.tzinfo is None or not cutoff_start <= dt.timestamp() < cutoff_end:
                     continue
                 seen_urls.add(url)
-
-                title = content.get("title", "")
-                pub_ts = 0
-                pub_date_str = content.get("pubDate", "")
-                if pub_date_str:
-                    try:
-                        s = pub_date_str.replace("Z", "+00:00")
-                        dt = datetime.fromisoformat(s)
-                        pub_ts = int(dt.timestamp())
-                    except Exception:
-                        pass
-                if not stats["first_ts"] and pub_date_str:
-                    stats["first_ts"] = pub_date_str[:16]
-
-                publisher = (content.get("provider", {}) or {}).get("displayName", "Unknown")
-                raw_summary = content.get("summary", "") or content.get("description", "")
-                label = annotate(title, publisher)
-                short_text = (raw_summary or "").strip()[:200]
-                cn_summary = translate_summary(short_text, label)
-                time.sleep(0.15)
-
-                source_news.append({
-                    "title": title, "publisher": publisher, "url": url,
-                    "ts": pub_ts, "summary": cn_summary,
-                })
+                publisher = (content.get("provider") or {}).get("displayName") or "Unknown"
+                summary = content.get("summary") or content.get("description") or ""
+                all_news.append(dict(title=title, publisher=publisher, url=url,
+                                     ts=dt.timestamp(), summary=summary.strip()[:200]))
         except Exception as e:
             logger.warning("拉取 %s 新闻失败: %s", sym, e)
 
-        source_stats[sym] = stats
-
-        # 按时间倒序，每个源取最近 3 条兜底 + 窗口内其余
-        source_news.sort(key=lambda x: x["ts"], reverse=True)
-        guaranteed = []
-        windowed = []
-        for item in source_news:
-            if len(guaranteed) < 3 and item["ts"] > 0:
-                guaranteed.append(item)
-            elif item["ts"] > 0 and cutoff_start <= item["ts"] <= cutoff_end:
-                windowed.append(item)
-
-        all_news.extend(guaranteed + windowed)
-        logger.info("  %s: raw=%d guaranteed=%d windowed=%d first_ts=%s",
-                    sym, stats["raw"], len(guaranteed), len(windowed), stats["first_ts"])
-
     all_news.sort(key=lambda x: x["ts"], reverse=True)
-    return all_news[:25]
+    selected = all_news[:25]
+    for item in selected:
+        label = annotate(item["title"], item["publisher"])
+        item["summary"] = translate_summary(item["summary"], label)
+        time.sleep(0.15)
+    return selected
 
 
 # ============================================================
 # HTML 渲染
 # ============================================================
 
-def render_html(news_items, period_label):
-    now = datetime.now(BEIJING_TZ)
-    date_str = now.strftime("%Y年%m月%d日")
+def render_html(news_items, period_label, date_str):
     title = f"{period_label} - {date_str}"
 
     items_html = ""
-    for n in news_items:
+    for item in news_items:
+        n = {k: escape(v) for k, v in item.items() if k != "ts"}
+        published = datetime.fromtimestamp(item["ts"], BEIJING_TZ).strftime("%m-%d %H:%M")
         items_html += f"""
         <tr>
             <td class="news-item">
                 <div class="title">{n['title']}</div>
-                <div class="meta">{n['publisher']}</div>
+                <div class="meta">{n['publisher']} · {published} 北京时间</div>
                 <div class="summary">{n['summary']}</div>
                 <a class="link" href="{n['url']}">→ 阅读原文</a>
             </td>
@@ -207,116 +162,18 @@ td.news-item{{padding:12px 0;border-bottom:1px solid #eee}}
 # 发送
 # ============================================================
 
-def send_email(html_content, period_label):
-    now = datetime.now(BEIJING_TZ)
-    date_str = now.strftime("%Y年%m月%d日")
-    if not SMTP_USER or not SMTP_PASS:
-        logger.error("SMTP 未配置"); return False
-    if not RECIPIENTS:
-        logger.error("收件人为空"); return False
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{period_label} - {date_str}"
-    msg["From"] = SMTP_USER
-    msg["To"] = ", ".join(RECIPIENTS)
-    msg.attach(MIMEText(html_content, "html", "utf-8"))
-
-    try:
-        server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
-        server.starttls()
-        server.login(SMTP_USER, SMTP_PASS)
-        server.sendmail(SMTP_USER, RECIPIENTS, msg.as_string())
-        server.quit()
-        logger.info("发送成功: %s, %d 条新闻", period_label, sum(1 for _ in html_content.split("<tr><td class=\"news-item\">")) - 1)
-        return True
-    except Exception as e:
-        logger.error("发送失败: %s", e)
-        return False
-
-
-# ============================================================
-# 发送状态
-# ============================================================
-
-_STATE_API = "https://api.github.com/repos/06jiuri/MarketRadar/contents/state.json"
-
-
-def _today_str():
-    return datetime.now(BEIJING_TZ).strftime("%Y%m%d")
-
-
-def _state_headers():
-    t = os.environ.get("GH_PAT", "")
-    return {'Authorization': f'Bearer {t}', 'Accept': 'application/vnd.github+json'}
-
-
-def already_sent(report_type):
-    try:
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        if r.status_code == 200:
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-            return state.get(report_type) == _today_str()
-    except Exception:
-        pass
-    return False
-
-
-def mark_sent(report_type):
-    try:
-        today = _today_str()
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        sha, state = None, {}
-        if r.status_code == 200:
-            sha = r.json()['sha']
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-        state[report_type] = today
-        payload = {
-            'message': f'state: {report_type} {today}',
-            'content': base64.b64encode(json.dumps(state).encode()).decode(),
-        }
-        if sha:
-            payload['sha'] = sha
-        requests.put(_STATE_API, headers=h, json=payload)
-    except Exception:
-        pass
-
-
-# ============================================================
-# 主流程
-# ============================================================
-
 def main():
-    now = datetime.now(BEIJING_TZ)
-    today_start = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-    hour = now.hour
-
-    force_mode = os.environ.get("REPORT_TYPE", "")
-    is_manual = os.environ.get("IS_MANUAL", "false") == "true"
-
-    if force_mode in ("noon", "evening"):
-        report_type = force_mode
-        if force_mode == "noon":
-            cutoff_start = today_start - 6 * 3600
-            cutoff_end = today_start + 12 * 3600
-            label = "午间金融要闻"
-        else:
-            cutoff_start = today_start + 12 * 3600
-            cutoff_end = today_start + 18 * 3600
-            label = "晚间金融要闻"
-    elif hour <= 12:
-        report_type = "noon"
-        cutoff_start = today_start - 6 * 3600
-        cutoff_end = today_start + 12 * 3600
-        label = "午间金融要闻"
+    report_type = os.getenv("REPORT_TYPE") or ("noon" if datetime.now(BEIJING_TZ).hour <= 12 else "evening")
+    delivery = Delivery(report_type)
+    noon = datetime.combine(delivery.day, datetime.min.time(), BEIJING_TZ) + timedelta(hours=12)
+    if report_type == "noon":
+        start, end, label = noon - timedelta(hours=18), noon, "午间金融要闻"
+    elif report_type == "evening":
+        start, end, label = noon, noon + timedelta(hours=6), "晚间金融要闻"
     else:
-        report_type = "evening"
-        cutoff_start = today_start + 12 * 3600
-        cutoff_end = today_start + 18 * 3600
-        label = "晚间金融要闻"
-
-    if already_sent(report_type):
+        raise ValueError("未知新闻类型")
+    cutoff_start, cutoff_end = start.timestamp(), end.timestamp()
+    if delivery.already_sent():
         logger.info("%s 今日已发过，跳过", label)
         sys.exit(0)
 
@@ -325,14 +182,10 @@ def main():
     logger.info("过滤后共 %d 条新闻", len(news_items))
 
     if not news_items:
-        logger.warning("无新闻")
-        return
+        raise RuntimeError("窗口内无有效新闻，停止发送")
 
-    html = render_html(news_items, label)
-    if not send_email(html, label):
-        sys.exit(1)
-
-    mark_sent(report_type) if not is_manual else None
+    html = render_html(news_items, label, delivery.date_label)
+    delivery.send(f"{label} - {delivery.date_label}", html)
 
 
 if __name__ == "__main__":

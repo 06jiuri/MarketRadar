@@ -1,6 +1,6 @@
 # 每日市场晨报
 
-每天自动发送 4 封金融邮件到邮箱：**晨报**（68+ 指标数据分析）、**午/晚间要闻**（40+ 来自源翻译新闻）、**周报**（涨跌排行 + 财报日历 + 放量预警）。
+每天安排晨报、午报和晚报，周日另发周报。下表为北京时间的计划触发时间，实际投递取决于 GitHub Actions 排队和数据源响应。
 
 [English](#english) | 简体中文
 
@@ -10,16 +10,16 @@
 
 | 邮件 | 时间 | 内容 |
 |------|------|------|
-| **每日市场晨报** | 每天 07:00 | 68+ 标的实时数据：涨跌幅、5/20日趋势、52周位置、成交量、简评、放量预警 |
-| **午间金融要闻** | 每天 12:00 | 14个来源的金融新闻，自动翻译中文 + 标签分类（利好/利空/关注利率等） |
-| **晚间金融要闻** | 每天 18:00 | 午后最新财经新闻，英文摘要自动翻译 |
-| **每周市场周报** | 周日 08:00 | 周涨跌 Top5 / Bottom5、下周财报日历（62只个股）、11大指数/黄金/比特币周表现 |
+| **每日市场晨报** | 每天 07:03 | 68+ 标的最新可用数据：涨跌幅、5/20日趋势、52周位置、成交量、简评、放量预警 |
+| **午间金融要闻** | 每天 12:03 | 14个来源的金融新闻，自动翻译中文 + 标签分类（利好/利空/关注利率等） |
+| **晚间金融要闻** | 每天 18:03 | 午后最新财经新闻，英文摘要自动翻译 |
+| **每周市场周报** | 周日 08:03 | 周涨跌 Top5 / Bottom5、下周财报日历（配置中的个股）、主要指数/黄金/比特币周表现 |
 
 ## 覆盖资产（68+ 标的、14 个板块）
 
 | 板块 | 标的 |
 |------|------|
-| 市场指标 | VIX、VXN（纳指波动）、DXY（美元指数）、美10年/2年国债、中国10年国债、日本10年国债、波罗的海干散货、恐惧贪婪指数 |
+| 市场指标 | VIX、VXN（纳指波动）、DXY（美元指数）、美10年国债和13周国库券、中国10年国债、日本10年国债、波罗的海干散货、恐惧贪婪指数 |
 | 外汇 | 在岸/离岸人民币、日元、欧元 |
 | 三大指数 | 道琼斯、标普500、纳指、纳指100 |
 | 亚太指数 | 日经225、韩国KOSPI、台湾加权 |
@@ -104,7 +104,7 @@ Actions → Morning Report → Run workflow → 选 master 分支 → Run。
 
 ---
 
-部署完成！每天早上 7:00 自动收到晨报。
+手动运行会真实发信，并与定时任务共享去重记录。仅做离线检查请运行 `python -m unittest -v`。
 
 ## 自定义
 
@@ -138,10 +138,10 @@ INDEXES = [
 
 | 文件 | 说明 |
 |------|------|
-| `.github/workflows/morning-report.yml` | `0 23 * * *` = UTC 23:00 = 北京时间 07:00 |
-| `.github/workflows/noon-news.yml` | `0 4 * * *` = 北京时间 12:00 |
-| `.github/workflows/evening-news.yml` | `0 10 * * *` = 北京时间 18:00 |
-| `.github/workflows/weekly-report.yml` | `0 0 * * 0` = 周日 08:00 |
+| `.github/workflows/morning-report.yml` | `3 23 * * *` = UTC 23:03 = 北京时间 07:03 |
+| `.github/workflows/noon-news.yml` | `3 4 * * *` = 北京时间 12:03 |
+| `.github/workflows/evening-news.yml` | `3 10 * * *` = 北京时间 18:03 |
+| `.github/workflows/weekly-report.yml` | `3 0 * * 0` = 周日 08:03 |
 
 > UTC = 北京时间 - 8 小时
 
@@ -160,9 +160,17 @@ a@qq.com,b@163.com,c@gmail.com
 
 - **GitHub Actions 免费额度**：公开仓库无限、私有仓库 2000 分钟/月。本项目每天消耗约 2-3 分钟。
 - **QQ邮箱 SMTP 限额**：每天约 500 封。每个收件人消耗 1 封/封邮件。3 封 × 50 人 = 150 封，安全。
-- **cron 延迟**：GitHub Actions cron 在高峰期可能有 5-15 分钟延迟。
+- **cron 延迟**：排队可能持续数小时。每期在第 03 和 33 分钟各触发一次。跨午夜延迟的定时任务按最近已到的北京时间档期去重。
 - **非交易日的隔夜数据**：周末晨报显示周五收盘价保持不变。
-- **A股数据**：基于昨日收盘价，非实时行情。
+- **A股数据**：与其他行情一样取数据源最新可用值，缺失时显示横线。
+
+## 数据与发送记录
+
+- 午报收录前日 18 点至当日 12 点，晚报收录当日 12 至 18 点。含起点、不含终点。每期按链接去重后翻译最新 25 条，新闻源历史覆盖有限。
+- 行情按有效交易日计算。周报比较最近收盘和 5 个交易日前收盘。加密货币使用 24 小时、7 日和 30 日变化。
+- 工作流用内置 GitHub 令牌更新本仓库的 `state.json`，需允许写入默认分支。首次部署到其他仓库时将该文件初始化为 `{}`。修改 cron 小时时同步检查 `delivery.py` 的 HOURS。
+- 邮件提交前写入 `pending:YYYYMMDD`，SMTP 接受后改成日期。若发送中断，同期重试会停止。核对邮件后，已投递则将该项改成日期，确认全部未投递才移除该项并重跑。部分投递需单独处理。
+- 状态读取失败、全部行情缺失或新闻窗口为空时任务报错，不发送空报。
 
 ## 项目结构
 
@@ -190,11 +198,11 @@ stock-morning-report/
 
 ## English
 
-A fully automated daily financial digest delivered to your inbox at 07:00, 12:00, 18:00, and Sunday 08:00 (Beijing time). Powered by Yahoo Finance + CoinGecko, running on GitHub Actions at zero cost.
+A fully automated daily financial digest scheduled at 07:03, 12:03, 18:03, and Sunday 08:03 (Beijing time). Powered by Yahoo Finance + CoinGecko, running on GitHub Actions at zero cost.
 
-- **Morning Report**: 68+ symbols across 14 categories with price, change%, trends, 52-week range, volume, and AI-generated commentary.
+- **Morning Report**: 68+ symbols across 14 categories with price, change%, trends, 52-week range, volume, and rule-based commentary.
 - **Noon/Evening News**: Financial news from 14 sources, auto-translated to Chinese with sentiment tags.
-- **Weekly Report**: Top/bottom performers, upcoming earnings calendar for 62 stocks, and key index benchmarks.
+- **Weekly Report**: Top/bottom performers, upcoming earnings calendar for tracked stocks, and key index benchmarks.
 
 ### Quick Deploy
 

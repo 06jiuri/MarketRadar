@@ -67,16 +67,16 @@
   <div class="date">{{ date_str }}</div>
 </div>
 
-{% macro render_table(items, summary_text="", show_extras=True, show_52w=True) %}
+{% macro render_table(items, summary_text="", show_extras=True, show_52w=True, crypto=False) %}
 <table>
   <thead>
     <tr>
       <th>名称</th>
       <th>最新价</th>
-      <th>涨跌</th>
+      <th>{{ "24小时" if crypto else "涨跌" }}</th>
       {% if show_extras %}
-      <th class="col-hide-mob">5日</th>
-      <th class="col-hide-mob">20日</th>
+      <th class="col-hide-mob">{{ "7日" if crypto else "5日" }}</th>
+      <th class="col-hide-mob">{{ "30日" if crypto else "20日" }}</th>
       {% endif %}
       {% if show_52w %}
       <th class="col-hide-mob">52周位置</th>
@@ -252,7 +252,7 @@
 <!-- 14. 加密货币 -->
 <div class="section">
   <div class="section-title">加密货币</div>
-  {{ render_table(cryptos, cryptos_summary) }}
+  {{ render_table(cryptos, cryptos_summary, show_52w=False, crypto=True) }}
 </div>
 
 <div class="footer">

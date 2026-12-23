@@ -1,22 +1,14 @@
-import os
 import sys
 import time
 import math
-import json
-import base64
-import smtplib
+from delivery import BEIJING_TZ, Delivery
 import logging
-from datetime import datetime, timezone, timedelta
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+from datetime import date, datetime, timedelta
 
 import yfinance as yf
 import requests
 
-from config import (
-    SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, RECIPIENTS,
-    EARNINGS_STOCKS, CRYPTO_NAMES,
-)
+from config import EARNINGS_STOCKS
 
 WEEKLY_INDICES = [
     ("道琼斯", "^DJI"),
@@ -33,8 +25,6 @@ WEEKLY_INDICES = [
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
-
-BEIJING_TZ = timezone(timedelta(hours=8))
 
 
 def _isnan(v):
@@ -66,7 +56,7 @@ def fetch_weekly_returns(symbols):
         ticker_str = " ".join(batch)
         try:
             logger.info("下载周数据 %d/%d", start_idx + 1, len(symbols))
-            data = yf.download(ticker_str, period="1wk", group_by="ticker",
+            data = yf.download(ticker_str, period="1mo", group_by="ticker",
                                progress=False, auto_adjust=True)
             if data is not None and not data.empty:
                 tickers_found = []
@@ -79,7 +69,7 @@ def fetch_weekly_returns(symbols):
                     try:
                         df = data[sym]
                         if df is not None and len(df) >= 2:
-                            all_hist[sym] = df
+                            all_hist[sym] = df.dropna(subset=["Close"])
                     except Exception:
                         pass
             time.sleep(2)
@@ -90,10 +80,10 @@ def fetch_weekly_returns(symbols):
     # 逐个计算涨跌幅
     for sym in symbols:
         hist = all_hist.get(sym)
-        if hist is None or len(hist) < 2:
+        if hist is None or len(hist) < 6:
             continue
         try:
-            start = float(hist["Close"].iloc[0])
+            start = float(hist["Close"].iloc[-6])
             end = float(hist["Close"].iloc[-1])
             if not _isnan(start) and not _isnan(end) and start != 0:
                 pct = round((end - start) / start * 100, 2)
@@ -104,7 +94,7 @@ def fetch_weekly_returns(symbols):
                     name = sym
                 results.append({"sym": sym, "name": name, "change_pct": pct})
         except Exception as e:
-            pass
+            logger.warning("周涨幅计算失败 %s: %s", sym, e)
     return results
 
 
@@ -125,7 +115,7 @@ def fetch_earnings_calendar():
             dates_raw = cal.get("Earnings Date", [])
             if not dates_raw:
                 continue
-            if isinstance(dates_raw, (int, float)):
+            if isinstance(dates_raw, (int, float, date)):
                 dates_raw = [dates_raw]
 
             # 检查是否有日期在未来 7 天内
@@ -134,11 +124,13 @@ def fetch_earnings_calendar():
                 try:
                     if isinstance(d, (int, float)):
                         dt = datetime.fromtimestamp(d, tz=BEIJING_TZ)
-                    elif hasattr(d, "strftime"):
+                    elif isinstance(d, date) and not isinstance(d, datetime):
+                        dt = datetime.combine(d, datetime.min.time(), BEIJING_TZ)
+                    elif isinstance(d, datetime):
                         dt = d.replace(tzinfo=BEIJING_TZ) if d.tzinfo is None else d
                     else:
                         continue
-                    if now <= dt <= next_week:
+                    if now.date() < dt.astimezone(BEIJING_TZ).date() <= next_week.date():
                         in_range = True
                         break
                 except Exception:
@@ -154,7 +146,7 @@ def fetch_earnings_calendar():
                 upcoming.append({
                     "sym": sym, "name": name,
                     "eps": f"{eps_avg:.2f}" if eps_avg is not None else "N/A",
-                    "revenue": f"{rev_avg:.0f}" if rev_avg is not None else "N/A" if rev_avg is not None else "N/A",
+                    "revenue": f"{rev_avg:.0f}" if rev_avg is not None else "N/A",
                 })
                 logger.info("财报: %s EPS≈%s", sym, upcoming[-1]["eps"])
         except Exception as e:
@@ -188,7 +180,7 @@ def render_html(week_str, top5, bottom5, earnings, index_weekly):
             earnings_html += f'<tr><td class="name">{e["name"]}</td><td class="val">EPS≈{e["eps"]}</td></tr>'
         earnings_html += '</table>'
     else:
-        earnings_html = '<p style="font-size:12px;color:#999;">下周无持仓股发财报</p>'
+        earnings_html = '<p style="font-size:12px;color:#999;">暂无可用的下周财报记录</p>'
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -227,95 +219,21 @@ td.down{{color:#2e7d32}}
     return html
 
 
-def send_email(html_content, week_str):
-    if not SMTP_USER or not SMTP_PASS or not RECIPIENTS:
-        logger.error("SMTP 未配置"); return False
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"每周市场周报 - {week_str}"
-    msg["From"] = SMTP_USER
-    msg["To"] = ", ".join(RECIPIENTS)
-    msg.attach(MIMEText(html_content, "html", "utf-8"))
-    try:
-        server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
-        server.starttls()
-        server.login(SMTP_USER, SMTP_PASS)
-        server.sendmail(SMTP_USER, RECIPIENTS, msg.as_string())
-        server.quit()
-        logger.info("周报发送成功")
-        return True
-    except Exception as e:
-        logger.error("发送失败: %s", e)
-        return False
-
-
-# ============================================================
-# 发送状态
-# ============================================================
-
-_STATE_API = "https://api.github.com/repos/06jiuri/MarketRadar/contents/state.json"
-
-
-def _today_str():
-    return datetime.now(BEIJING_TZ).strftime("%Y%m%d")
-
-
-def _state_headers():
-    t = os.environ.get("GH_PAT", "")
-    return {'Authorization': f'Bearer {t}', 'Accept': 'application/vnd.github+json'}
-
-
-def already_sent(report_type):
-    try:
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        if r.status_code == 200:
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-            return state.get(report_type) == _today_str()
-    except Exception:
-        pass
-    return False
-
-
-def mark_sent(report_type):
-    try:
-        today = _today_str()
-        h = _state_headers()
-        r = requests.get(_STATE_API, headers=h)
-        sha, state = None, {}
-        if r.status_code == 200:
-            sha = r.json()['sha']
-            state = json.loads(base64.b64decode(r.json()['content']).decode())
-        state[report_type] = today
-        payload = {
-            'message': f'state: {report_type} {today}',
-            'content': base64.b64encode(json.dumps(state).encode()).decode(),
-        }
-        if sha:
-            payload['sha'] = sha
-        requests.put(_STATE_API, headers=h, json=payload)
-    except Exception:
-        pass
-
-
-# ============================================================
-# 主流程
-# ============================================================
-
 def main():
-    is_manual = os.environ.get("IS_MANUAL", "false") == "true"
-
-    if already_sent("weekly"):
+    delivery = Delivery("weekly")
+    if delivery.already_sent():
         logger.info("周报今日已发过，跳过")
         sys.exit(0)
 
-    now = datetime.now(BEIJING_TZ)
-    week_str = now.strftime("%Y年%m月第%d周")
+    week_str = delivery.date_label + "（近5个交易日）"
 
     # 1. 收集所有持股标的（排除指数/商品/ETF）
     all_stocks = list(EARNINGS_STOCKS)
 
     logger.info("拉取 %d 只个股周涨跌...", len(all_stocks))
     weekly = fetch_weekly_returns(all_stocks)
+    if not weekly:
+        raise RuntimeError("无有效周行情，停止发送")
     weekly.sort(key=lambda x: x["change_pct"], reverse=True)
 
     top5 = [w for w in weekly if w["change_pct"] > 0][:5]
@@ -344,16 +262,13 @@ def main():
     except Exception as e:
         logger.warning("BTC 周数据获取失败: %s", e)
     if btc_change is not None:
-        index_weekly.append({"name": "比特币", "sym": "BTC", "change_pct": round(btc_change, 2)})
+        index_weekly.append({"name": "比特币（7天）", "sym": "BTC", "change_pct": round(btc_change, 2)})
 
     logger.info("拉取财报日历...")
     earnings = fetch_earnings_calendar()
 
     html = render_html(week_str, top5, bottom5, earnings, index_weekly)
-    if not send_email(html, week_str):
-        sys.exit(1)
-
-    mark_sent("weekly") if not is_manual else None
+    delivery.send(f"每周市场周报 - {week_str}", html)
 
 
 if __name__ == "__main__":
