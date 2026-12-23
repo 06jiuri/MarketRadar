@@ -184,7 +184,7 @@ stock-morning-report/
 
 ## License
 
-MIT License — 详见 [LICENSE](./LICENSE)
+自本次变更起采用 [MIT + NO CLAUDE](./LICENSE)（MITNC-1.0）源码公开许可证，排除 Anthropic 等协议列明的主体。此前已按 MIT 发布的版本保留原授权。
 
 ---
 
